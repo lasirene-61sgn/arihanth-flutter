@@ -1417,6 +1417,14 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
+  sms_autodetect:
+    dependency: "direct main"
+    description:
+      name: sms_autodetect
+      sha256: b1329f8d1ee63328f2a32ca78e692ed0e41a73c2c9cf9a1b7ce51ef3e432f2b2
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.1.4"
   source_map_stack_trace:
     dependency: transitive
     description:

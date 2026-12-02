@@ -351,7 +351,7 @@ class _CatalogueGridCardState extends State<CatalogueGridCard>
                         alignment: Alignment.center,
                         children: [
                           child!,
-                          // Dynamic specular highlight reflection for natural 3D lighting
+                          // Dynamic specular highlight reflection for natural 3D lighting (pure white sheen, no dark tint)
                           Positioned.fill(
                             child: IgnorePointer(
                               child: Container(
@@ -361,9 +361,9 @@ class _CatalogueGridCardState extends State<CatalogueGridCard>
                                     begin: Alignment(-1.0 + lightShift * 0.6, -1.0),
                                     end: Alignment(1.0 + lightShift * 0.6, 1.0),
                                     colors: [
-                                      Colors.white.withValues(alpha: (0.16 + lightShift.abs() * 0.12).clamp(0.0, 0.3)),
+                                      Colors.white.withValues(alpha: (0.16 + lightShift.abs() * 0.12).clamp(0.0, 0.28)),
                                       Colors.transparent,
-                                      Colors.black.withValues(alpha: (0.05 + (-lightShift).clamp(0.0, 1.0) * 0.08)),
+                                      Colors.transparent,
                                     ],
                                     stops: const [0.0, 0.45, 1.0],
                                   ),
@@ -375,7 +375,7 @@ class _CatalogueGridCardState extends State<CatalogueGridCard>
                       ),
                     ),
                   ),
-                  // Natural 3D ground shadow that responds to rotation angle
+                  // Subtle ground shadow that responds to rotation angle
                   Transform.translate(
                     offset: Offset(yaw * 16, -2),
                     child: Container(
@@ -385,9 +385,9 @@ class _CatalogueGridCardState extends State<CatalogueGridCard>
                         borderRadius: BorderRadius.all(Radius.elliptical(50, 6)),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.12),
-                            blurRadius: 7,
-                            spreadRadius: 1,
+                            color: Colors.black.withValues(alpha: 0.03),
+                            blurRadius: 6,
+                            spreadRadius: 0.5,
                           ),
                         ],
                       ),

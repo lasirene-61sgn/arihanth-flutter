@@ -164,7 +164,7 @@ class _CataloguePageItemState extends State<_CataloguePageItem>
             children: [
               Container(
                 width: double.infinity,
-                color: AppColor.surface,
+                color: Colors.transparent,
                 child: imageUrls.isEmpty
                     ? const Center(child: Icon(Icons.image, size: 80, color: AppColor.textHint))
                     : PageView.builder(
@@ -215,9 +215,9 @@ class _CataloguePageItemState extends State<_CataloguePageItem>
                                                       begin: Alignment(-1.0 + lightShift * 0.6, -1.0),
                                                       end: Alignment(1.0 + lightShift * 0.6, 1.0),
                                                       colors: [
-                                                        Colors.white.withValues(alpha: (0.16 + lightShift.abs() * 0.12).clamp(0.0, 0.3)),
+                                                        Colors.white.withValues(alpha: (0.16 + lightShift.abs() * 0.12).clamp(0.0, 0.28)),
                                                         Colors.transparent,
-                                                        Colors.black.withValues(alpha: (0.05 + (-lightShift).clamp(0.0, 1.0) * 0.08)),
+                                                        Colors.transparent,
                                                       ],
                                                       stops: const [0.0, 0.45, 1.0],
                                                     ),
@@ -238,9 +238,9 @@ class _CataloguePageItemState extends State<_CataloguePageItem>
                                           borderRadius: const BorderRadius.all(Radius.elliptical(60, 6)),
                                           boxShadow: [
                                             BoxShadow(
-                                              color: Colors.black.withValues(alpha: 0.12),
-                                              blurRadius: 8,
-                                              spreadRadius: 1,
+                                              color: Colors.black.withValues(alpha: 0.03),
+                                              blurRadius: 6,
+                                              spreadRadius: 0.5,
                                             ),
                                           ],
                                         ),

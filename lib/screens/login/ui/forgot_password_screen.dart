@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'package:arianth/app_color/app_color.dart';
-import 'package:arianth/services/api/api_client/api_client.dart';
 import 'package:arianth/services/widget/custom_button.dart';
 import 'package:arianth/services/widget/custom_input_feild.dart';
 import 'package:arianth/services/widget/custom_msg.dart';
@@ -9,6 +9,7 @@ import 'package:arianth/services/localization/app_localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:get/get.dart';
 import 'package:arianth/screens/login/riverpod/forgot_password_notifier.dart';
+import 'package:sms_autodetect/sms_autodetect.dart';
 
 /// Forgot Password screen — 3-step flow:
 ///   Step 0  →  Enter email / mobile  →  sends OTP
@@ -22,11 +23,12 @@ class ForgotPasswordScreen extends ConsumerStatefulWidget {
 }
 
 class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver, SMSAutoFill {
   // ── Controllers ─────────────────────────────────────────────────────────────
   final _emailCtrl = TextEditingController();
   final _otpControllers = List.generate(6, (_) => TextEditingController());
   final _focusNodes = List.generate(6, (_) => FocusNode());
+  final _hiddenAutofillController = TextEditingController();
   final _newPassCtrl = TextEditingController();
   final _confirmPassCtrl = TextEditingController();
 
@@ -37,24 +39,143 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
   bool _obscureConfirm = true;
   int _resendSeconds = 0;
   String _selectedMethod = 'email';
+  String? _lastAutoFilledCode;
 
   late final PageController _pageCtrl;
 
   @override
+  void codeUpdated(String code, String msg) {
+    debugPrint("[OTP-DEBUG] SmsAutoDetect codeUpdated() triggered! code: '$code', msg: '$msg'");
+    if (code.isNotEmpty) {
+      final digits = code.replaceAll(RegExp(r'[^0-9]'), '');
+      debugPrint("[OTP-DEBUG] Extracted digits from SMS: '$digits'");
+      if (digits.length >= 6) {
+        final extracted = digits.substring(0, 6);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            debugPrint("[OTP-DEBUG] Applying SMS code: '$extracted'");
+            _applyOtpCode(extracted);
+          }
+        });
+      }
+    }
+  }
+
+  @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pageCtrl = PageController();
+    _startSmsListener();
+  }
+
+  Future<void> _startSmsListener() async {
+    try {
+      debugPrint("[OTP-DEBUG] Starting SmsAutoDetect listener...");
+      await cancel();
+      await unregisterListener();
+      listenForCode();
+      final signature = await SmsAutoDetect().getAppSignature;
+      debugPrint("=================================================");
+      debugPrint("[OTP-DEBUG] SMS RETRIEVER 11-CHAR SIGNATURE: $signature");
+      debugPrint("=================================================");
+    } catch (e) {
+      debugPrint("[OTP-DEBUG] Error starting SMS listener: $e");
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    cancel();
+    try {
+      unregisterListener();
+    } catch (_) {}
     _emailCtrl.dispose();
     for (final c in _otpControllers) c.dispose();
     for (final f in _focusNodes) f.dispose();
+    _hiddenAutofillController.dispose();
     _newPassCtrl.dispose();
     _confirmPassCtrl.dispose();
     _pageCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    debugPrint("[OTP-DEBUG] AppLifecycleState changed to: $state");
+    // When returning to app after copying SMS in Truecaller or Messages app
+    if (state == AppLifecycleState.resumed && _step == 1 && _otpValue.length < 6) {
+      _checkClipboardForOtp();
+    }
+  }
+
+  Future<void> _checkClipboardForOtp({bool isUserClick = false}) async {
+    try {
+      final clipboardData = await Clipboard.getData(Clipboard.kTextPlain);
+      final rawText = clipboardData?.text;
+      debugPrint("[OTP-DEBUG] Clipboard check: isUserClick=$isUserClick, rawText='$rawText', currentOtp='$_otpValue', lastAutoFilled='$_lastAutoFilledCode'");
+      if (rawText == null || rawText.trim().isEmpty) {
+        if (isUserClick) {
+          Toaster.showError('No OTP copied yet. Please tap "Copy OTP" in SMS or Truecaller.');
+        }
+        return;
+      }
+
+      // Extract all digits (handles both "743873" and spaced "743 873")
+      final allDigits = rawText.replaceAll(RegExp(r'[^0-9]'), '');
+      String? foundCode;
+
+      if (allDigits.length == 6) {
+        foundCode = allDigits;
+      } else if (allDigits.length > 6) {
+        final match = RegExp(r'\b(\d{6})\b|\b(\d{4})\b').firstMatch(rawText);
+        if (match != null) {
+          foundCode = match.group(1) ?? match.group(2);
+        } else {
+          foundCode = allDigits.substring(0, 6);
+        }
+      } else if (allDigits.length >= 4) {
+        foundCode = allDigits;
+      }
+
+      if (foundCode != null && foundCode.isNotEmpty) {
+        debugPrint("[OTP-DEBUG] Found OTP digits in clipboard: '$foundCode'");
+        if (_otpValue != foundCode && foundCode != _lastAutoFilledCode) {
+          debugPrint("[OTP-DEBUG] Applying OTP from clipboard: '$foundCode'");
+          _applyOtpCode(foundCode);
+          return;
+        }
+      } else if (isUserClick) {
+        Toaster.showError('No valid OTP code found in clipboard ($rawText)');
+      }
+    } catch (e) {
+      debugPrint("[OTP-DEBUG] Error checking clipboard: $e");
+      if (isUserClick) {
+        Toaster.showError('Unable to read clipboard: $e');
+      }
+    }
+  }
+
+  void _applyOtpCode(String code) {
+    debugPrint("[OTP-DEBUG] _applyOtpCode called with: '$code'");
+    if (code.isEmpty) return;
+    _lastAutoFilledCode = code;
+    for (var i = 0; i < 6; i++) {
+      _otpControllers[i].text = i < code.length ? code[i] : '';
+    }
+    _hiddenAutofillController.text = code;
+    setState(() {});
+    Toaster.showSuccess('SMS OTP ($code) auto-filled');
+    // Auto verify if full 6 digits
+    if (code.length == 6) {
+      Future.delayed(const Duration(milliseconds: 400), () {
+        if (mounted && _step == 1 && _otpValue.length == 6) {
+          debugPrint("[OTP-DEBUG] Triggering _verifyOtp() for: '$_otpValue'");
+          _verifyOtp();
+        }
+      });
+    }
   }
 
   // ── Step labels ─────────────────────────────────────────────────────────────
@@ -102,7 +223,13 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
     );
     
     if (success) {
+      _lastAutoFilledCode = null;
+      for (var c in _otpControllers) {
+        c.clear();
+      }
+      _hiddenAutofillController.clear();
       _startResendTimer();
+      _startSmsListener();
       _goTo(1);
     }
   }
@@ -384,12 +511,50 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
                   fontWeight: FontWeight.w800,
                   color: AppColor.white)),
           const SizedBox(height: 8),
-          Text('A 6-digit OTP was sent to ${_emailCtrl.text.trim()}',
-              style: const TextStyle(
-                  fontSize: 15, color: AppColor.primary, height: 1.5)),
-          const SizedBox(height: 32),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  'A 6-digit OTP was sent to ${_emailCtrl.text.trim()}',
+                  style: const TextStyle(fontSize: 14, color: AppColor.primary, height: 1.4),
+                ),
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                onTap: () => _checkClipboardForOtp(isUserClick: true),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppColor.primary,
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColor.primary.withValues(alpha: 0.25),
+                        blurRadius: 4,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.content_paste_rounded, color: Colors.white, size: 16),
+                      SizedBox(width: 6),
+                      Text(
+                        'Paste OTP',
+                        style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
 
-          // 6-digit OTP boxes
+          // 6-digit OTP boxes (Original 6 custom boxes)
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: List.generate(6, (i) => _buildOtpBox(i)),
@@ -453,7 +618,8 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
         focusNode: _focusNodes[i],
         keyboardType: TextInputType.number,
         textAlign: TextAlign.center,
-        maxLength: 1,
+        maxLength: 6,
+        autofillHints: const [AutofillHints.oneTimeCode],
         style: const TextStyle(
             fontSize: 22,
             fontWeight: FontWeight.bold,
@@ -477,13 +643,18 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen>
         ),
         onChanged: (value) {
           if (value.length > 1) {
-            // Handle paste
+            // Handle paste or auto-fill of multi-digit code
             final digits = value.replaceAll(RegExp(r'[^0-9]'), '');
             for (var j = 0; j < 6; j++) {
               _otpControllers[j].text =
                   j < digits.length ? digits[j] : '';
             }
-            _focusNodes[digits.length.clamp(0, 5)].requestFocus();
+            if (digits.length >= 6) {
+              _focusNodes[5].unfocus();
+              _verifyOtp();
+            } else {
+              _focusNodes[digits.length.clamp(0, 5)].requestFocus();
+            }
             setState(() {});
             return;
           }
