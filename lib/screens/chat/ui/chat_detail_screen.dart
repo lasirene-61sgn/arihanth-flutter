@@ -1336,7 +1336,11 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
                     // Location Card, Order Action Card, or Message text / caption
                     if (message.content != null &&
                         message.content!.isNotEmpty &&
-                        (!hasAttachment || message.content != _getFileName(message.attachmentUrl!))) ...[
+                        (!hasAttachment ||
+                            (message.content != _getFileName(message.attachmentUrl!) &&
+                                !(isImage &&
+                                    (message.content!.trim() == message.attachmentUrl!.trim() ||
+                                        _isImageUrl(message.content!.trim())))))) ...[
                       if (_isLocationMessage(message.content!))
                         _buildLocationBubbleCard(message.content!, isMe: isMe)
                       else if (_extractOrderInfo(message.content!) != null)

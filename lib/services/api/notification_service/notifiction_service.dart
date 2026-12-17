@@ -94,7 +94,6 @@ class NotificationService {
         sound: true,
       );
 
-      // Set presentation options for iOS foreground notifications
       await messaging.setForegroundNotificationPresentationOptions(
         alert: true,
         badge: true,

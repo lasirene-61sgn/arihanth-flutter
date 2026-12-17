@@ -59,9 +59,7 @@ class PdfThumbnail extends ConsumerWidget {
           ),
         );
       } else if (state.controller != null) {
-        return PdfViewPinch(
-          controller: state.controller!,
-        );
+        return _boundedPdfView(state.controller!);
       }
     }
 
@@ -73,7 +71,7 @@ class PdfThumbnail extends ConsumerWidget {
       );
     } else if (state.controller != null) {
        // Controller view for single page (rare for thumbnail but supported)
-       return PdfViewPinch(controller: state.controller!);
+       return _boundedPdfView(state.controller!);
     }
 
     return const Center(
@@ -82,6 +80,27 @@ class PdfThumbnail extends ConsumerWidget {
         color: Colors.red,
         size: 40,
       ),
+    );
+  }
+
+  Widget _boundedPdfView(PdfControllerPinch controller) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double w = (constraints.hasBoundedWidth && constraints.maxWidth.isFinite)
+            ? constraints.maxWidth
+            : 400.0;
+        final double h = (constraints.hasBoundedHeight && constraints.maxHeight.isFinite)
+            ? constraints.maxHeight
+            : 400.0;
+        if (w <= 0 || h <= 0) {
+          return const SizedBox.shrink();
+        }
+        return SizedBox(
+          width: w,
+          height: h,
+          child: PdfViewPinch(controller: controller),
+        );
+      },
     );
   }
 }

@@ -73,10 +73,15 @@ class _WorkOrderShareOptionsBottomSheetState
     });
 
     try {
+      final box = context.findRenderObject() as RenderBox?;
+      final origin = box != null
+          ? (box.localToGlobal(Offset.zero) & box.size)
+          : const Rect.fromLTWH(0, 0, 100, 100);
       await SharePlus.instance.share(
         ShareParams(
           files: files,
           subject: widget.shareItems.first.title ?? widget.shareItems.first.workOrderNumber ?? 'Work Order',
+          sharePositionOrigin: origin,
         ),
       );
       if (mounted) Navigator.of(context).pop();

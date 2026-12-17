@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:arianth/app_color/app_color.dart';
 import 'package:arianth/services/widget/pdf_thumbnail.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -12,6 +13,23 @@ import 'package:internet_file/internet_file.dart';
 import 'package:arianth/services/pdf/pdf_redaction_service.dart';
 import 'dart:async';
 import 'package:arianth/services/widget/universal_share_bottom_sheet.dart';
+
+Future<Uint8List?> _downloadImageBytes(String url) async {
+  try {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    final request = await client.getUrl(uri);
+    final response = await request.close().timeout(const Duration(seconds: 12));
+    if (response.statusCode == 200) {
+      final bytes = await response.fold<List<int>>([], (prev, chunk) => prev..addAll(chunk));
+      return Uint8List.fromList(bytes);
+    }
+  } catch (e) {
+    debugPrint('Failed to download image bytes ($url): $e');
+  }
+  return null;
+}
 
 Future<Size?> _resolveImageSize(ImageProvider provider) {
   final completer = Completer<Size?>();
@@ -337,8 +355,8 @@ class ShareCardService {
       final overlay = Overlay.maybeOf(context, rootOverlay: true) ?? Overlay.of(context);
       overlay.insert(entry);
 
-      // 2. Render the widget to an image
-      await Future.delayed(const Duration(milliseconds: 2000));
+      // 2. Render the widget to an image (bytes are already in memory, 350ms is plenty)
+      await Future.delayed(const Duration(milliseconds: 350));
 
       final tempDir = await getTemporaryDirectory();
       List<XFile> xFiles = [];
@@ -414,13 +432,20 @@ class ShareCardService {
     if (items.isEmpty) return [];
     OverlayEntry? entry;
     try {
-      // 0. Pre-render PDFs and detect real original image dimensions
-      List<ShareCardItem> updatedItems = [];
-      for (var item in items) {
+      // 0. Pre-render PDFs and download network images in parallel so all bytes are ready
+      final updatedItems = await Future.wait(items.map((item) async {
         if (item.isPdf && item.imageUrl != null && item.imageBytes == null) {
           final pdfBytes = await _renderPdfToImage(item.imageUrl!, item.enableRedaction);
           if (pdfBytes != null) {
             item = item.copyWith(imageBytes: pdfBytes);
+          }
+        } else if (item.imageBytes == null &&
+            item.imageUrl != null &&
+            item.imageUrl!.isNotEmpty &&
+            !item.isPdf) {
+          final bytes = await _downloadImageBytes(item.imageUrl!);
+          if (bytes != null && bytes.isNotEmpty) {
+            item = item.copyWith(imageBytes: bytes);
           }
         }
 
@@ -429,20 +454,9 @@ class ShareCardService {
           if (size != null && size.width > 0 && size.height > 0) {
             item = item.copyWith(imageWidth: size.width, imageHeight: size.height);
           }
-        } else if (item.imageUrl != null && item.imageUrl!.isNotEmpty && !item.isPdf) {
-          try {
-            final netProvider = NetworkImage(item.imageUrl!);
-            // Resolve image size directly without waiting long on precache
-            final size = await _resolveImageSize(netProvider);
-            if (size != null && size.width > 0 && size.height > 0) {
-              item = item.copyWith(imageWidth: size.width, imageHeight: size.height);
-            }
-          } catch (e) {
-            debugPrint('Failed to resolve image size: ${item.imageUrl}');
-          }
         }
-        updatedItems.add(item);
-      }
+        return item;
+      }));
       items = updatedItems;
 
       // 1. Insert off-screen share card widget
@@ -469,8 +483,8 @@ class ShareCardService {
       final overlay = Overlay.maybeOf(context, rootOverlay: true) ?? Overlay.of(context);
       overlay.insert(entry);
 
-      // 2. Render the widget to an image
-      await Future.delayed(const Duration(milliseconds: 2000));
+      // 2. Render the widget to an image (bytes are already in memory, 350ms is plenty)
+      await Future.delayed(const Duration(milliseconds: 350));
 
       final tempDir = await getTemporaryDirectory();
       List<XFile> xFiles = [];
@@ -515,12 +529,13 @@ class _ShareCardWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasImage = item.imageUrl != null && item.imageUrl!.isNotEmpty;
 
-    // Use actual image dimensions if available, falling back to a crisp default (800)
-    final double cardWidth = (item.imageWidth != null && item.imageWidth! > 0)
+    // Cap cardWidth at 1200px so bulk sharing is fast and lightweight on iOS & Android
+    final double rawWidth = (item.imageWidth != null && item.imageWidth! > 0)
         ? item.imageWidth!
         : 800.0;
+    final double cardWidth = rawWidth > 1200.0 ? 1200.0 : rawWidth;
     final double? naturalHeight = (item.imageHeight != null && item.imageHeight! > 0)
-        ? item.imageHeight!
+        ? (item.imageHeight! * (cardWidth / rawWidth))
         : null;
 
     // Scale font size and padding proportionately so text looks crisp and balanced at any resolution
@@ -614,24 +629,516 @@ class _ShareCardWidget extends StatelessWidget {
             if (item.imageBytes == null && !hasImage) _placeholder(),
 
             // ── Extra Details Section Below Image ─────────────────────────
-            Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: horizontalPadding,
-                vertical: verticalPadding,
-              ),
-              child: Text(
-                detailsString,
-                style: TextStyle(
-                  color: Colors.black,
-                  fontSize: fontSize,
-                  fontWeight: FontWeight.w400,
-                  height: 1.4,
+            if (item.workOrderNumber != null && item.workOrderNumber!.isNotEmpty)
+              _buildWorkOrderTable(cardWidth, scaleRatio, horizontalPadding, verticalPadding)
+            else if (item.productCode != null &&
+                item.productCode!.isNotEmpty &&
+                (item.stockOrderNumber == null || item.stockOrderNumber!.isEmpty))
+              _buildPurchaseOrderCard(cardWidth, scaleRatio, horizontalPadding, verticalPadding)
+            else
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: horizontalPadding,
+                  vertical: verticalPadding,
+                ),
+                child: Text(
+                  detailsString,
+                  style: TextStyle(
+                    color: Colors.black,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.w400,
+                    height: 1.4,
+                  ),
                 ),
               ),
-            ),
             SizedBox(height: 10 * scaleRatio),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildWorkOrderTable(
+    double cardWidth,
+    double scaleRatio,
+    double horizontalPadding,
+    double verticalPadding,
+  ) {
+    final double tableFontSize = (cardWidth * 0.024).clamp(14.0, 80.0);
+    final double cellPadH = (cardWidth * 0.012).clamp(5.0, 28.0);
+    final double cellPadV = (cardWidth * 0.010).clamp(4.0, 22.0);
+    final double borderWidth = (cardWidth * 0.002).clamp(1.0, 4.0);
+    final Color gridColor = Colors.grey.shade400;
+
+    final labelStyle = TextStyle(
+      color: Colors.black,
+      fontSize: tableFontSize,
+      fontWeight: FontWeight.w700,
+    );
+    final valueStyle = TextStyle(
+      color: Colors.black,
+      fontSize: tableFontSize,
+      fontWeight: FontWeight.w400,
+    );
+
+    Widget cell(String text, {bool isLabel = false, TextAlign align = TextAlign.left}) {
+      return Padding(
+        padding: EdgeInsets.symmetric(horizontal: cellPadH, vertical: cellPadV),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: align == TextAlign.right ? Alignment.centerRight : Alignment.centerLeft,
+          child: Text(
+            text,
+            maxLines: 1,
+            textAlign: align,
+            style: isLabel ? labelStyle : valueStyle,
+          ),
+        ),
+      );
+    }
+
+    // Collect all non-empty key-value pairs using the original logic
+    final pairs = <MapEntry<String, String>>[];
+    void addIfPresent(String label, String? value) {
+      if (value != null && value.isNotEmpty) {
+        pairs.add(MapEntry(label, value));
+      }
+    }
+
+    addIfPresent('Work Order', item.workOrderNumber);
+    final qtyParts = <String>[
+      if (item.quantity != null && item.quantity!.isNotEmpty) item.quantity!,
+      if (item.type != null && item.type!.isNotEmpty) item.type!,
+    ];
+    if (qtyParts.isNotEmpty) {
+      pairs.add(MapEntry('Qty', qtyParts.join('/')));
+    }
+    addIfPresent('Category', item.category);
+    addIfPresent('Weight', item.weight);
+    addIfPresent('Size', item.size);
+    addIfPresent('Stock Order No', item.stockOrderNumber);
+    addIfPresent('PO#', item.productCode);
+    addIfPresent('Ref No', item.refNo);
+    addIfPresent('BP Code', item.bpCode);
+    addIfPresent('Due', item.dueDate);
+    addIfPresent('Order Date', item.orderDate);
+    addIfPresent('Screw', item.screwName);
+    addIfPresent('Grams Detail', item.gramsDetail);
+    if (item.stone?.toLowerCase() == 'yes') pairs.add(const MapEntry('Stone', 'Yes'));
+    if (item.enamel?.toLowerCase() == 'yes') pairs.add(const MapEntry('Enamel', 'Yes'));
+    if (item.hallmark?.toLowerCase() == 'yes') pairs.add(const MapEntry('Hallmark', 'Yes'));
+    if (item.rodium?.toLowerCase() == 'yes') pairs.add(const MapEntry('Rodium', 'Yes'));
+    if (item.hook?.toLowerCase() == 'yes') pairs.add(const MapEntry('Hook', 'Yes'));
+    if (item.openClose != null &&
+        item.openClose!.isNotEmpty &&
+        item.openClose?.toLowerCase() != 'no' &&
+        item.openClose?.toLowerCase() != 'null') {
+      pairs.add(MapEntry('Open/Close', item.openClose!));
+    }
+
+    final rows = <TableRow>[];
+    for (int i = 0; i < pairs.length; i += 2) {
+      final left = pairs[i];
+      final right = (i + 1 < pairs.length) ? pairs[i + 1] : null;
+      rows.add(
+        TableRow(
+          children: [
+            cell(left.key, isLabel: true),
+            cell(left.value),
+            cell(right?.key ?? '', isLabel: true),
+            cell(right?.value ?? '', align: TextAlign.right),
+          ],
+        ),
+      );
+    }
+
+    final narrationParts = <String>[];
+    if (item.narration != null && item.narration!.isNotEmpty) {
+      narrationParts.add(item.narration!);
+    }
+    if (item.orderNote != null && item.orderNote!.isNotEmpty) {
+      narrationParts.add('Order Note: ${item.orderNote!}');
+    }
+    final narrationText = narrationParts.join('\n');
+
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: horizontalPadding,
+        vertical: verticalPadding * 0.75,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Table(
+            border: TableBorder.all(color: gridColor, width: borderWidth),
+            columnWidths: const {
+              0: FlexColumnWidth(1.35),
+              1: FlexColumnWidth(1.15),
+              2: FlexColumnWidth(0.95),
+              3: FlexColumnWidth(0.85),
+            },
+            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+            children: rows,
+          ),
+          if (narrationText.isNotEmpty)
+            Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.black, width: borderWidth * 1.4),
+              ),
+              child: IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      flex: 135,
+                      child: Container(
+                        padding: EdgeInsets.symmetric(horizontal: cellPadH, vertical: cellPadV),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            right: BorderSide(color: Colors.black, width: borderWidth * 1.4),
+                          ),
+                        ),
+                        alignment: Alignment.centerLeft,
+                        child: Text('Item Narration', style: labelStyle),
+                      ),
+                    ),
+                    Expanded(
+                      flex: 295,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(horizontal: cellPadH, vertical: cellPadV),
+                        child: Center(
+                          child: Text(
+                            narrationText,
+                            textAlign: TextAlign.center,
+                            style: valueStyle,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPurchaseOrderCard(
+    double cardWidth,
+    double scaleRatio,
+    double horizontalPadding,
+    double verticalPadding,
+  ) {
+    final double titleFont = (cardWidth * 0.032).clamp(16.0, 44.0);
+    final double bodyFont = (cardWidth * 0.028).clamp(14.0, 38.0);
+    final double smallFont = (cardWidth * 0.023).clamp(12.0, 32.0);
+    final double pad = (cardWidth * 0.025).clamp(12.0, 32.0);
+    final double radius = (cardWidth * 0.022).clamp(10.0, 28.0);
+
+    final gramsLines = (item.gramsDetail ?? '')
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    // Compute total qty & total weight from gramsLines if item.quantity / item.weight are not passed
+    String? displayQty = (item.quantity != null && item.quantity!.isNotEmpty) ? item.quantity : null;
+    String? displayWeight = (item.weight != null && item.weight!.isNotEmpty) ? item.weight : null;
+
+    if ((displayQty == null || displayWeight == null) && gramsLines.isNotEmpty) {
+      int totalQty = 0;
+      double totalWt = 0;
+      for (final line in gramsLines) {
+        final qtyMatch = RegExp(r'\(x(\d+)\)', caseSensitive: false).firstMatch(line);
+        if (qtyMatch != null) {
+          totalQty += int.tryParse(qtyMatch.group(1) ?? '0') ?? 0;
+        }
+        final wtMatch = RegExp(r'=\s*([\d.]+)').firstMatch(line);
+        if (wtMatch != null) {
+          totalWt += double.tryParse(wtMatch.group(1) ?? '0') ?? 0;
+        }
+      }
+      if (displayQty == null && totalQty > 0) displayQty = '$totalQty';
+      if (displayWeight == null && totalWt > 0) {
+        displayWeight = totalWt == totalWt.roundToDouble()
+            ? '${totalWt.toInt()} grams'
+            : '${totalWt.toStringAsFixed(2)} grams';
+      }
+    }
+
+    final noteParts = <String>[
+      if (item.narration != null && item.narration!.isNotEmpty) item.narration!,
+      if (item.orderNote != null && item.orderNote!.isNotEmpty) item.orderNote!,
+    ];
+    final noteText = noteParts.join(' | ');
+
+    return Container(
+      width: cardWidth,
+      padding: EdgeInsets.all(pad),
+      decoration: BoxDecoration(
+        color: AppColor.primary.withValues(alpha: 0.05),
+        border: Border(
+          top: BorderSide(color: AppColor.primary.withValues(alpha: 0.25), width: 2),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Header: PO# badge on left, Category on right (below image, never on image)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                padding: EdgeInsets.symmetric(horizontal: pad * 0.7, vertical: pad * 0.35),
+                decoration: BoxDecoration(
+                  color: AppColor.primary,
+                  borderRadius: BorderRadius.circular(radius * 1.5),
+                ),
+                child: Text(
+                  'PO#: ${item.productCode ?? ''}',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: smallFont,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (item.category != null &&
+                  item.category!.trim().isNotEmpty &&
+                  item.category!.trim().toUpperCase() != 'N/A' &&
+                  item.category!.trim().toLowerCase() != 'null')
+                Flexible(
+                  child: Container(
+                    margin: EdgeInsets.only(left: pad * 0.5),
+                    padding: EdgeInsets.symmetric(horizontal: pad * 0.7, vertical: pad * 0.35),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(radius * 0.7),
+                      border: Border.all(color: AppColor.primary.withValues(alpha: 0.35)),
+                    ),
+                    child: Text(
+                      item.category!.trim(),
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColor.primary,
+                        fontSize: smallFont,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+
+          // Due Date Banner + Qty/Weight on the same row outside the box
+          if ((item.dueDate != null && item.dueDate!.isNotEmpty) ||
+              displayQty != null ||
+              displayWeight != null) ...[
+            SizedBox(height: pad * 0.7),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                if (item.dueDate != null && item.dueDate!.isNotEmpty)
+                  Flexible(
+                    child: Container(
+                      padding: EdgeInsets.symmetric(horizontal: pad * 0.7, vertical: pad * 0.5),
+                      decoration: BoxDecoration(
+                        color: AppColor.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(radius * 0.8),
+                        border: Border.all(color: AppColor.primary.withValues(alpha: 0.4), width: 1.5),
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'DUE DATE ',
+                              style: TextStyle(
+                                color: AppColor.primary,
+                                fontSize: smallFont,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                            Text(
+                              item.dueDate!,
+                              style: TextStyle(
+                                color: Colors.black87,
+                                fontSize: titleFont,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            SizedBox(width: pad * 0.4),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (displayQty != null || displayWeight != null) ...[
+                  if (item.dueDate != null && item.dueDate!.isNotEmpty)
+                    SizedBox(width: pad * 0.45),
+                  Container(
+                    padding: EdgeInsets.symmetric(horizontal: pad * 0.7, vertical: pad * 0.55),
+                    decoration: BoxDecoration(
+                      color: AppColor.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(radius * 0.8),
+                      border: Border.all(color: AppColor.primary.withValues(alpha: 0.4), width: 1.5),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        [
+                          if (displayQty != null) '$displayQty qty',
+                          if (displayWeight != null)
+                            displayWeight.toLowerCase().contains('gram') ||
+                                    displayWeight.toLowerCase().endsWith('g')
+                                ? displayWeight
+                                : '$displayWeight grams',
+                        ].join(' * '),
+                        style: TextStyle(
+                          color: Colors.black87,
+                          fontSize: titleFont,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+
+          // Grams Breakdown
+          if (gramsLines.isNotEmpty) ...[
+            SizedBox(height: pad * 0.6),
+            for (int i = 0; i < (gramsLines.length + 1) ~/ 2; i++) ...[
+              Container(
+                margin: EdgeInsets.only(bottom: pad * 0.35),
+                padding: EdgeInsets.symmetric(horizontal: pad * 0.6, vertical: pad * 0.45),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(radius * 0.6),
+                  border: Border.all(color: AppColor.primary.withValues(alpha: 0.2)),
+                ),
+                child: IntrinsicHeight(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Container(
+                              width: bodyFont * 0.36,
+                              height: bodyFont * 0.36,
+                              decoration: const BoxDecoration(
+                                color: AppColor.primary,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            SizedBox(width: pad * 0.4),
+                            Expanded(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  gramsLines[i],
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    color: Colors.black87,
+                                    fontSize: bodyFont * 0.92,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (i + ((gramsLines.length + 1) ~/ 2) < gramsLines.length) ...[
+                        Container(
+                          width: 1.5,
+                          margin: EdgeInsets.symmetric(horizontal: pad * 0.45),
+                          color: AppColor.primary.withValues(alpha: 0.3),
+                        ),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Container(
+                                width: bodyFont * 0.36,
+                                height: bodyFont * 0.36,
+                                decoration: const BoxDecoration(
+                                  color: AppColor.primary,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              SizedBox(width: pad * 0.4),
+                              Expanded(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    gramsLines[i + ((gramsLines.length + 1) ~/ 2)],
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      color: Colors.black87,
+                                      fontSize: bodyFont * 0.92,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else
+                        const Expanded(child: SizedBox.shrink()),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+
+          // Item Note
+          if (noteText.isNotEmpty) ...[
+            SizedBox(height: pad * 0.5),
+            Container(
+              padding: EdgeInsets.symmetric(horizontal: pad * 0.7, vertical: pad * 0.55),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(radius * 0.6),
+                border: Border.all(color: AppColor.primary, width: 1.5),
+              ),
+              child: RichText(
+                text: TextSpan(
+                  children: [
+                    TextSpan(
+                      text: 'ITEM NOTE: ',
+                      style: TextStyle(
+                        color: AppColor.primary,
+                        fontSize: smallFont,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    TextSpan(
+                      text: noteText,
+                      style: TextStyle(
+                        color: Colors.black87,
+                        fontSize: smallFont,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

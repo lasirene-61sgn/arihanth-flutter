@@ -3,6 +3,7 @@ import 'package:arianth/services/api/notification_service/notifiction_service.da
 import 'package:arianth/services/local_storage/shared_preference.dart';
 import 'package:arianth/services/network_service/network_error_screen.dart';
 import 'package:arianth/services/network_service/network_notifier.dart';
+import 'package:arianth/services/widget/custom_msg.dart';
 import 'package:arianth/services/routes/route_name/route_name.dart';
 import 'package:arianth/services/routes/route_page/route_page.dart';
 import 'package:arianth/theme/app_theme.dart';
@@ -194,6 +195,12 @@ class MyApp extends ConsumerWidget {
               child!,
               Consumer(
                 builder: (context, ref, _) {
+                  ref.listen<AsyncValue<NetworkQuality>>(networkQualityProvider, (prev, next) {
+                    if (next.value == NetworkQuality.poor && prev?.value != NetworkQuality.poor) {
+                      Toaster.showError('Your internet connection is slow. Some features may take longer to load.');
+                    }
+                  });
+
                   final isConnectedAsync = ref.watch(networkStatusProvider);
                   final isConnected = isConnectedAsync.maybeWhen(
                     data: (value) => value,
